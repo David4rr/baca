@@ -1,7 +1,35 @@
 use super::models::{detect_formats, extract_string, ArchiveBook};
+use crate::engine::http::build_api_client;
 use serde::Deserialize;
-use std::collections::HashMap;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const CACHE_TTL: Duration = Duration::from_secs(300);
+const HEALTH_TTL: Duration = Duration::from_secs(120);
+const CACHE_CAPACITY: usize = 32;
+
+#[derive(Clone)]
+struct CachedSearch {
+    books: Vec<ArchiveBook>,
+    stored_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct HealthStatus {
+    ok: bool,
+    checked_at: Instant,
+}
+
+fn search_cache() -> &'static Mutex<HashMap<(String, u32), CachedSearch>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u32), CachedSearch>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn gutenberg_health_cache() -> &'static Mutex<Option<HealthStatus>> {
+    static HEALTH: OnceLock<Mutex<Option<HealthStatus>>> = OnceLock::new();
+    HEALTH.get_or_init(|| Mutex::new(None))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct GutendexResponse {
@@ -44,114 +72,220 @@ struct ArchiveBookRaw {
 }
 
 pub async fn search_archive(query: &str, page: u32) -> Result<Vec<ArchiveBook>, String> {
+    search_archive_with_cache(query, page, false).await
+}
+
+pub async fn search_archive_with_cache(
+    query: &str,
+    page: u32,
+    force_refresh: bool,
+) -> Result<Vec<ArchiveBook>, String> {
+    let client = build_api_client()?;
+    search_archive_with_client(&client, query, page, force_refresh).await
+}
+
+pub async fn search_archive_with_client(
+    client: &reqwest::Client,
+    query: &str,
+    page: u32,
+    force_refresh: bool,
+) -> Result<Vec<ArchiveBook>, String> {
     let clean_query = query.trim();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let page = page.max(1);
+    let cache_key = (clean_query.to_lowercase(), page);
+
+    if !force_refresh {
+        if let Ok(mut guard) = search_cache().lock() {
+            if let Some(entry) = guard.get(&cache_key) {
+                if entry.stored_at.elapsed() < CACHE_TTL {
+                    return Ok(entry.books.clone());
+                }
+            }
+            guard.retain(|_, v| v.stored_at.elapsed() < CACHE_TTL);
+        }
+    }
+
+    let guten_query = if clean_query.is_empty() { "classics" } else { clean_query };
+    let (guten_ok, guten_res, archive_res) = tokio::join!(
+        is_gutenberg_healthy(client, force_refresh),
+        fetch_gutendex(client, guten_query, page),
+        fetch_archive_org(client, clean_query, page, 20),
+    );
 
     let mut books = Vec::new();
+    let mut any_success = false;
+    if guten_ok {
+        if let Ok(list) = guten_res {
+            any_success = true;
+            books.extend(list);
+        }
+    }
+    if let Ok(list) = archive_res {
+        any_success = true;
+        books.extend(list);
+    }
 
-    // 1. Search Project Gutenberg via Gutendex
-    let guten_query = if clean_query.is_empty() { "classics" } else { clean_query };
-    let guten_url = format!(
-        "https://gutendex.com/books/?search={}&page={}",
-        urlencoding::encode(guten_query),
-        page
-    );
+    if !any_success {
+        return Err("Gagal terhubung ke layanan buku online. Periksa koneksi internet Anda.".to_string());
+    }
 
-    if let Ok(resp) = client
-        .get(&guten_url)
-        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Baca/3.3.0")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(parsed) = resp.json::<GutendexResponse>().await {
-                for b in parsed.results {
-                    let epub_url = b.formats.get("application/epub+zip").cloned();
-                    let pdf_url = b.formats.get("application/pdf").cloned();
-                    let has_epub = epub_url.is_some();
-                    let has_pdf = pdf_url.is_some();
+    let deduped = deduplicate_books(books);
+    if let Ok(mut guard) = search_cache().lock() {
+        if guard.len() >= CACHE_CAPACITY {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.stored_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(
+            cache_key,
+            CachedSearch {
+                books: deduped.clone(),
+                stored_at: Instant::now(),
+            },
+        );
+    }
 
-                    if has_epub || has_pdf {
-                        let cover_url = b.formats.get("image/jpeg").cloned();
-                        let author = b.authors.first().map(|a| a.name.clone());
-                        let desc = b.summaries.and_then(|s| s.into_iter().next())
-                            .or_else(|| b.subjects.as_ref().map(|s| s.iter().take(3).cloned().collect::<Vec<_>>().join(" • ")));
-                        let id = format!(
-                            "gutenberg:{}|{}",
-                            epub_url.as_deref().unwrap_or(""),
-                            pdf_url.as_deref().unwrap_or("")
-                        );
+    Ok(deduped)
+}
 
-                        books.push(ArchiveBook {
-                            identifier: id,
-                            title: b.title,
-                            creator: author,
-                            downloads: b.download_count,
-                            description: desc,
-                            cover_url,
-                            direct_epub_url: epub_url,
-                            direct_pdf_url: pdf_url,
-                            has_epub,
-                            has_pdf,
-                        });
-                    }
+async fn is_gutenberg_healthy(client: &reqwest::Client, force_refresh: bool) -> bool {
+    if !force_refresh {
+        if let Ok(guard) = gutenberg_health_cache().lock() {
+            if let Some(status) = *guard {
+                if status.checked_at.elapsed() < HEALTH_TTL {
+                    return status.ok;
                 }
             }
         }
     }
-
-    // 2. Search Archive.org with EPUB and PDF filters
-    let archive_query = if clean_query.is_empty() {
-        "mediatype:(texts) AND (format:(EPUB) OR format:(PDF) OR format:(\"Text PDF\"))".to_string()
-    } else {
-        format!("({}) AND mediatype:(texts) AND (format:(EPUB) OR format:(PDF) OR format:(\"Text PDF\"))", clean_query)
+    let ok = match client
+        .head("https://www.gutenberg.org/robots.txt")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+    {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
     };
+    if let Ok(mut guard) = gutenberg_health_cache().lock() {
+        *guard = Some(HealthStatus { ok, checked_at: Instant::now() });
+    }
+    ok
+}
 
-    let archive_url = format!(
-        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier,title,creator,downloads,description,format&sort[]=downloads+desc&rows=15&page={}&output=json",
-        urlencoding::encode(&archive_query),
+async fn fetch_gutendex(
+    client: &reqwest::Client,
+    query: &str,
+    page: u32,
+) -> Result<Vec<ArchiveBook>, String> {
+    let url = format!(
+        "https://gutendex.com/books/?search={}&page={}",
+        urlencoding::encode(query),
         page
     );
+    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Gutendex HTTP {}", resp.status()));
+    }
+    let parsed: GutendexResponse = resp.json().await.map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(parsed.results.len());
+    for b in parsed.results {
+        let epub_url = b.formats.get("application/epub+zip").cloned();
+        let pdf_url = b.formats.get("application/pdf").cloned();
+        let has_epub = epub_url.is_some();
+        let has_pdf = pdf_url.is_some();
+        if !has_epub && !has_pdf {
+            continue;
+        }
+        let cover_url = b.formats.get("image/jpeg").cloned();
+        let author = b.authors.first().map(|a| a.name.clone());
+        let desc = b.summaries.and_then(|s| s.into_iter().next()).or_else(|| {
+            b.subjects
+                .as_ref()
+                .map(|s| s.iter().take(3).cloned().collect::<Vec<_>>().join(" • "))
+        });
+        let id = format!(
+            "gutenberg:{}|{}",
+            epub_url.as_deref().unwrap_or(""),
+            pdf_url.as_deref().unwrap_or("")
+        );
+        out.push(ArchiveBook {
+            identifier: id,
+            title: b.title,
+            creator: author,
+            downloads: b.download_count,
+            description: desc,
+            cover_url,
+            direct_epub_url: epub_url,
+            direct_pdf_url: pdf_url,
+            has_epub,
+            has_pdf,
+        });
+    }
+    Ok(out)
+}
 
-    if let Ok(resp) = client
-        .get(&archive_url)
-        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Baca/3.3.0")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(search_res) = resp.json::<ArchiveSearchResponse>().await {
-                for raw in search_res.response.docs {
-                    let title = extract_string(raw.title).unwrap_or_else(|| raw.identifier.clone());
-                    let creator = extract_string(raw.creator);
-                    let description = extract_string(raw.description);
-                    let (has_epub, has_pdf) = detect_formats(raw.format.as_ref());
-                    let id = raw.identifier;
+async fn fetch_archive_org(
+    client: &reqwest::Client,
+    clean_query: &str,
+    page: u32,
+    rows: u32,
+) -> Result<Vec<ArchiveBook>, String> {
+    let safe_query = clean_query.replace(['"', '(', ')'], " ");
+    let base_filter = "mediatype:(texts) AND -access-restricted-item:true AND (format:(EPUB) OR format:(PDF) OR format:(\"Text PDF\"))";
+    let archive_query = if safe_query.trim().is_empty() {
+        base_filter.to_string()
+    } else {
+        format!("({}) AND {}", safe_query.trim(), base_filter)
+    };
+    let url = format!(
+        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier,title,creator,downloads,description,format&sort[]=downloads+desc&rows={}&page={}&output=json",
+        urlencoding::encode(&archive_query),
+        rows,
+        page
+    );
+    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Archive HTTP {}", resp.status()));
+    }
+    let parsed: ArchiveSearchResponse = resp.json().await.map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(parsed.response.docs.len());
+    for raw in parsed.response.docs {
+        let title = extract_string(raw.title).unwrap_or_else(|| raw.identifier.clone());
+        let creator = extract_string(raw.creator);
+        let description = extract_string(raw.description);
+        let (has_epub, has_pdf) = detect_formats(raw.format.as_ref());
+        if !has_epub && !has_pdf {
+            continue;
+        }
+        let id = raw.identifier;
+        out.push(ArchiveBook {
+            cover_url: Some(format!("https://archive.org/services/img/{id}")),
+            direct_epub_url: None,
+            direct_pdf_url: None,
+            identifier: id,
+            title,
+            creator,
+            downloads: raw.downloads,
+            description,
+            has_epub,
+            has_pdf,
+        });
+    }
+    Ok(out)
+}
 
-                    books.push(ArchiveBook {
-                        cover_url: Some(format!("https://archive.org/services/img/{}", id)),
-                        direct_epub_url: None,
-                        direct_pdf_url: None,
-                        identifier: id,
-                        title,
-                        creator,
-                        downloads: raw.downloads,
-                        description,
-                        has_epub,
-                        has_pdf,
-                    });
-                }
-            }
+fn deduplicate_books(books: Vec<ArchiveBook>) -> Vec<ArchiveBook> {
+    let mut seen_ids = HashSet::with_capacity(books.len());
+    let mut out = Vec::with_capacity(books.len());
+    for book in books {
+        if seen_ids.insert(book.identifier.clone()) {
+            out.push(book);
         }
     }
-
-    if books.is_empty() && !clean_query.is_empty() {
-        return Err(format!("Tidak ada buku ditemukan untuk pencarian \"{}\".", clean_query));
-    }
-
-    Ok(books)
+    out
 }

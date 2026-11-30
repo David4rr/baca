@@ -1,6 +1,5 @@
 /// Native reader block types produced from sanitized EPUB chapter HTML so
-/// native UI toolkits (Jetpack Compose / SwiftUI) can render 120Hz typography
-/// without a WebView.
+/// Jetpack Compose can render 120Hz typography without a WebView.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ReaderBlock {
     Heading { level: u8, text: String },
@@ -27,9 +26,25 @@ pub fn html_to_blocks(html: &str) -> Vec<ReaderBlock> {
             };
             let tag_end = tag_start + rel_gt + 1;
             let tag_inner = lower[tag_start + 1..tag_end - 1].trim();
-            let tag_name = tag_inner.split_whitespace().next().unwrap_or("");
+            let tag_name = tag_inner
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/');
 
-            if matches!(tag_name, "hr" | "hr/") {
+            if matches!(tag_name, "head" | "style" | "script" | "svg" | "noscript") {
+                if !tag_inner.ends_with('/') {
+                    let close = format!("</{tag_name}>");
+                    if let Some(rel_close) = lower[tag_end..].find(&close) {
+                        pos = tag_end + rel_close + close.len();
+                        continue;
+                    }
+                }
+                pos = tag_end;
+                continue;
+            }
+
+            if tag_name == "hr" {
                 blocks.push(ReaderBlock::Divider);
                 pos = tag_end;
                 continue;
@@ -39,17 +54,12 @@ pub fn html_to_blocks(html: &str) -> Vec<ReaderBlock> {
                 "h1" => Some(("</h1>", 1u8)),
                 "h2" => Some(("</h2>", 2u8)),
                 "h3" => Some(("</h3>", 3u8)),
-                "h4" | "h5" | "h6" => Some((
-                    match tag_name {
-                        "h4" => "</h4>",
-                        "h5" => "</h5>",
-                        _ => "</h6>",
-                    },
-                    4u8,
-                )),
+                "h4" => Some(("</h4>", 4u8)),
+                "h5" => Some(("</h5>", 4u8)),
+                "h6" => Some(("</h6>", 4u8)),
                 "blockquote" => Some(("</blockquote>", 10u8)),
                 "p" => Some(("</p>", 0u8)),
-                "li" => Some(("</li>", 0u8)),
+                "li" => Some(("</li>", 11u8)),
                 _ => None,
             };
 
@@ -61,6 +71,7 @@ pub fn html_to_blocks(html: &str) -> Vec<ReaderBlock> {
                         match kind {
                             1..=4 => blocks.push(ReaderBlock::Heading { level: kind, text }),
                             10 => blocks.push(ReaderBlock::Blockquote { text }),
+                            11 => blocks.push(ReaderBlock::Paragraph { text: format!("• {text}") }),
                             _ => blocks.push(ReaderBlock::Paragraph { text }),
                         }
                     }
@@ -168,5 +179,12 @@ mod tests {
                 ReaderBlock::Blockquote { text: "Kutipan".to_string() },
             ]
         );
+    }
+
+    #[test]
+    fn skips_head_style_and_script_blocks() {
+        let html = "<head><title>Hidden</title><style>p { color: red; }</style></head><script>alert(1)</script><p>Visible</p>";
+        let blocks = html_to_blocks(html);
+        assert_eq!(blocks, vec![ReaderBlock::Paragraph { text: "Visible".to_string() }]);
     }
 }

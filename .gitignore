@@ -9,6 +9,7 @@
 node_modules/
 dist/
 android-native/.gradle/
+android-native/.kotlin/
 android-native/build/
 android-native/app/build/
 android-native/local.properties

@@ -46,10 +46,7 @@ pub async fn ask_gemini(api_key: &str, model: &str, term: &str) -> Result<String
         return Err("API key is not configured. Please set your Gemini API key in Settings.".to_string());
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::engine::http::build_api_client()?;
 
     let model_name = if model.trim().is_empty() {
         "gemini-2.5-flash"

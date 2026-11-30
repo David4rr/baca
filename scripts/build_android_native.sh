@@ -29,8 +29,8 @@ cargo run -p baca-core --bin uniffi-bindgen -- generate \
   --language kotlin \
   --out-dir android-native/app/src/main/kotlin
 
-echo "==> 3. Building Native Android APK..."
+echo "==> 3. Running Android Unit Tests & Building Native APK..."
 GRADLE_BIN=$(ls -d ~/.gradle/wrapper/dists/gradle-8.14-all/*/gradle-8.14/bin/gradle | head -n 1)
-(cd android-native && "$GRADLE_BIN" assembleDebug)
+(cd android-native && "$GRADLE_BIN" testDebugUnitTest assembleDebug)
 
 echo "==> Done! APK at android-native/app/build/outputs/apk/debug/app-debug.apk"

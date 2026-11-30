@@ -71,11 +71,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
 /// Checks GitHub Releases API for the latest published version of Baca.
 pub async fn check_latest_release(current_version: &str) -> Result<Option<ReleaseInfo>, String> {
     let url = "https://api.github.com/repos/David4rr/baca/releases/latest";
-    let client = reqwest::Client::builder()
-        .user_agent("Baca-Reader-App")
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Gagal inisialisasi HTTP client: {e}"))?;
+    let client = crate::engine::http::build_api_client()?;
 
     let res = client
         .get(url)

@@ -19,3 +19,11 @@ pub struct EpubBook {
     pub toc: Vec<TocItem>,
     pub chapters: Vec<Chapter>,
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpubMetadata {
+    pub title: String,
+    pub author: String,
+    pub cover_image: Option<String>,
+    pub total_chapters: usize,
+}

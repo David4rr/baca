@@ -7,98 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v3.0.0)'
+        description: 'Release tag (e.g. v3.6.0)'
         required: true
-        default: 'v3.0.0'
+        default: 'v3.6.0'
 
 permissions:
   contents: write
 
 jobs:
-  build-release:
-    name: Build (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-13
-            target: aarch64-apple-darwin
-            binary_name: baca
-            archive_name: baca-macos-arm64.tar.gz
-
-          - os: macos-13
-            target: x86_64-apple-darwin
-            binary_name: baca
-            archive_name: baca-macos-x86_64.tar.gz
-
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            binary_name: baca
-            archive_name: baca-linux-x86_64.tar.gz
-
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            binary_name: baca.exe
-            archive_name: baca-windows-x86_64.zip
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Install System Dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-
-      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Rust Cache
-        uses: swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Build Binary
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package Binary (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          mkdir -p package
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" package/
-          cp -r assets package/ 2>/dev/null || true
-          tar -czvf "${{ matrix.archive_name }}" -C package .
-
-      - name: Package Binary (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path package -Force
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" -Destination package/
-          if (Test-Path assets) { Copy-Item -Recurse assets package/ }
-          Compress-Archive -Path package/* -DestinationPath "${{ matrix.archive_name }}"
-
-      - name: Generate Checksum
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            certutil -hashfile "${{ matrix.archive_name }}" SHA256 | findstr -v "hash" | findstr -v "CertUtil" > "${{ matrix.archive_name }}.sha256"
-          else
-            shasum -a 256 "${{ matrix.archive_name }}" > "${{ matrix.archive_name }}.sha256"
-          fi
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.archive_name }}
-          path: |
-            ${{ matrix.archive_name }}
-            ${{ matrix.archive_name }}.sha256
-
   build-android-native:
     name: Build (Android Native 120Hz APK)
     runs-on: ubuntu-latest
@@ -116,7 +32,7 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Install Android NDK 28
-        run: sdkmanager "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -160,25 +76,35 @@ jobs:
         with:
           gradle-version: '8.14'
 
-      - name: Build Android APK
+      - name: Verify Core & Build Android APK
+        env:
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
         run: |
+          cargo test --workspace --lib
+          cargo test --workspace --test db_tests --test epub_tests --test sanitizer_tests --test updater_tests
+          cargo clippy --workspace --all-targets -- -D warnings
           cd android-native
-          gradle assembleDebug
+          gradle --no-daemon testDebugUnitTest assembleDebug
           cd ..
-          cp android-native/app/build/outputs/apk/debug/app-debug.apk baca-android-native.apk
-          shasum -a 256 baca-android-native.apk > baca-android-native.apk.sha256
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$DISPATCH_TAG" ]; then
+            TAG_NAME="$DISPATCH_TAG"
+          fi
+          APK_NAME="baca-${TAG_NAME}-android-native.apk"
+          cp android-native/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          shasum -a 256 "$APK_NAME" > SHA256SUMS.txt
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: baca-android-native.apk
+          name: baca-android-native-release
           path: |
-            baca-android-native.apk
-            baca-android-native.apk.sha256
+            baca-*.apk
+            SHA256SUMS.txt
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-release, build-android-native]
+    needs: [build-android-native]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -192,34 +118,27 @@ jobs:
 
       - name: Determine Release Tag
         id: get_tag
+        env:
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "TAG_NAME=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$DISPATCH_TAG" ]; then
+            echo "TAG_NAME=$DISPATCH_TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "TAG_NAME=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+            echo "TAG_NAME=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.get_tag.outputs.TAG_NAME }}
-          name: "Baca ${{ steps.get_tag.outputs.TAG_NAME }} — Modern Pure Rust E-Book Reader"
+          name: "Baca ${{ steps.get_tag.outputs.TAG_NAME }} — Material 3 Expressive Native Android Reader"
           body: |
-            ## Baca ${{ steps.get_tag.outputs.TAG_NAME }} 📖
-            
-            Baca has been completely reimagined and rewritten in **100% Pure Rust** with **Dioxus 0.6**.
+            ## Baca ${{ steps.get_tag.outputs.TAG_NAME }}
 
-            ### 🚀 Key Highlights:
-            - **Pure Rust Performance:** Instantaneous startup, ultra-low memory usage (~4.6MB binary), zero JVM/browser bloat.
-            - **Modern Editorial Design:** 4 high-contrast and eye-ease themes (AMOLED Dark, Warm Paper, Midnight Slate, Pure Light).
-            - **Local-First & Zero-Telemetry:** 100% offline; your books and reading data are stored locally in SQLite with zero network tracking.
-            - **Rich Reader Experience:** Table of Contents drawer, customizable typography (font size, font family, line height), reading progress persistence.
-
-            ### 📦 Binaries Included:
-            - macOS Apple Silicon (`aarch64-apple-darwin`)
-            - macOS Intel (`x86_64-apple-darwin`)
-            - Linux x86_64 (`x86_64-unknown-linux-gnu`)
-            - Windows x86_64 (`x86_64-pc-windows-msvc`)
+            ### What's New
+            - **Material 3 Expressive & 120Hz Native Overhaul:** Upgraded UI shell (`MaterialExpressiveTheme`, `MotionScheme.expressive()`, Warm Editorial palette + Android 12+ Dynamic Color toggle, `HorizontalFloatingToolbar`, `ContainedLoadingIndicator`, modular `< 200 LOC` Compose screens) while preserving the 4 dedicated reader palettes.
+            - **Fixed Book Downloads (`v3.5.0`/`v3.5.1`) & Smart Fetch:** Added `SharedHttp` pooled client runtime, Gutenberg `503` health gate, Archive.org `-access-restricted-item:true` / `private` / `_lcp.epub` filtering, per-segment URL encoding, `ExploreRepository` TTL cache + debounce + generation race-guard + background prefetch, and `DownloadProgressListener` streaming progress.
+            - **Zero-Fallback & Fail-Fast Hardening:** Explicit PDF page error states (`PdfPageRenderer`), strict SAF URI EPUB/PDF validation (`UriFileBridge`), DB/AI/pagination error surfacing (`BacaAppState`, `ExploreRepository`), canonical `books_dir` delete safety, and legacy Dioxus removal.
           files: |
             release-assets/*
           draft: false
