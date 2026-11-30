@@ -1,7 +1,10 @@
 package com.baca.nativeapp.ui.settings
 
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -27,6 +31,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -38,18 +44,20 @@ fun SettingsCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ElevatedCard(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(20.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(12.dp))
             content()
         }
     }
 }
+
+private data class ThemeOption(val id: String, val label: String, val swatch: Color)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -59,36 +67,55 @@ fun AppearanceSection(
     onToggleDynamicColor: (Boolean) -> Unit,
     onSelectTheme: (String) -> Unit,
 ) {
-    SettingsCard(title = "Appearance & Reading Theme") {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Dynamic Color (Material You)", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                    Text("Follow system wallpaper in Library & Explore", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = dynamicColorEnabled, onCheckedChange = onToggleDynamicColor)
-            }
+    SettingsCard(title = "Tema Aplikasi & Pembaca") {
+        val themes = remember {
+            listOf(
+                ThemeOption("warm", "Warm", Color(0xFFF2E8D8)),
+                ThemeOption("light", "Light", Color(0xFFFFFFFF)),
+                ThemeOption("slate", "Slate", Color(0xFF182338)),
+                ThemeOption("amoled", "OLED", Color(0xFF000000)),
+            )
         }
-
-        val themes = remember { listOf("warm" to "Warm", "light" to "Light", "amoled" to "OLED", "slate" to "Slate") }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            themes.forEachIndexed { idx, (id, label) ->
+            themes.forEachIndexed { idx, opt ->
                 val shapes = when (idx) {
                     0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                     themes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                     else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                 }
                 ToggleButton(
-                    checked = selectedTheme == id,
-                    onCheckedChange = { onSelectTheme(id) },
+                    checked = selectedTheme.equals(opt.id, ignoreCase = true),
+                    onCheckedChange = { onSelectTheme(opt.id) },
                     shapes = shapes,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
-                ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(opt.swatch)
+                                .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                        )
+                        Text(opt.label, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Material You Dynamic Color", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text("Serasikan aksen dengan wallpaper sistem (Android 12+)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = dynamicColorEnabled, onCheckedChange = onToggleDynamicColor)
             }
         }
     }

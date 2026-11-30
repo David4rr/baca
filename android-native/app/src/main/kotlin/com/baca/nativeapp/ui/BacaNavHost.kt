@@ -17,6 +17,7 @@ import com.baca.nativeapp.data.BacaAppState
 import com.baca.nativeapp.data.MainTab
 import com.baca.nativeapp.data.NativeRoute
 import com.baca.nativeapp.theme.BacaPalettes
+import com.baca.nativeapp.ui.detail.BookDetailScreen
 import com.baca.nativeapp.ui.explore.ExploreScreen
 import com.baca.nativeapp.ui.reader.PdfReaderScreen
 import com.baca.nativeapp.ui.reader.ReaderScreen
@@ -52,11 +53,16 @@ fun BacaNavHost(
                                 books = appState.books,
                                 openingBookId = appState.openingBookId,
                                 importingBook = appState.importingBook,
+                                exploreRepo = appState.exploreRepository,
+                                downloadManager = appState.downloadManager,
                                 sharedTransitionScope = this@SharedTransitionLayout,
                                 animatedVisibilityScope = this@AnimatedContent,
                                 onImportClick = onImportClick,
                                 onOpenBook = appState::openBook,
+                                onOpenBookDetail = { appState.openSavedDetail(it, "grid") },
+                                onOpenSuggestionDetail = { appState.openOnlineDetail(it, "suggest") },
                                 onDeleteBook = appState::deleteBook,
+                                onExploreClick = { appState.selectTab(MainTab.Explore) },
                             )
 
                             MainTab.Stats -> StatsScreen(
@@ -69,8 +75,10 @@ fun BacaNavHost(
                                 repo = appState.exploreRepository,
                                 libraryBooks = appState.books,
                                 downloadManager = appState.downloadManager,
-                                onDownload = appState::downloadExploreBook,
-                                onOpenDownloaded = appState::openBook,
+                                sharedTransitionScope = this@SharedTransitionLayout,
+                                animatedVisibilityScope = this@AnimatedContent,
+                                onOpenDetail = { appState.openOnlineDetail(it, "explore") },
+                                onOpenSaved = appState::openBook,
                                 onWarn = appState::showToast,
                             )
 
@@ -88,6 +96,21 @@ fun BacaNavHost(
                             )
                         }
                     }
+
+                    is NativeRoute.BookDetail -> BookDetailScreen(
+                        searchBook = current.searchBook,
+                        initialSavedBook = current.savedBook,
+                        sharedKeyPrefix = current.sharedKeyPrefix,
+                        libraryBooks = appState.books,
+                        openingBookId = appState.openingBookId,
+                        downloadManager = appState.downloadManager,
+                        sharedTransitionScope = this@SharedTransitionLayout,
+                        animatedVisibilityScope = this@AnimatedContent,
+                        onReadBook = appState::openBook,
+                        onDownloadBook = appState::downloadExploreBook,
+                        onDeleteBook = appState::deleteBook,
+                        onBack = appState::backToShell,
+                    )
 
                     is NativeRoute.EpubReader -> ReaderScreen(
                         book = current.book,

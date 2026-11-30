@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.baca.nativeapp.data.clampedProgress
+import com.baca.nativeapp.data.hasStartedReading
 import uniffi.baca_core.NativeBook
 import uniffi.baca_core.NativeDailyStat
 
@@ -43,12 +45,12 @@ fun StatsScreen(
     stats: List<NativeDailyStat>,
     totalMinutes: Int,
 ) {
-    val finishedCount = remember(books) { books.count { it.progressPercent >= 0.99f } }
+    val finishedCount = remember(books) { books.count { it.hasStartedReading() && it.clampedProgress() >= 0.99f } }
     val activeDays = remember(stats) { stats.count { it.minutes > 0u } }
     val maxMinutes = remember(stats) { (stats.maxOfOrNull { it.minutes.toInt() } ?: 1).coerceAtLeast(1) }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
             .fillMaxSize()
@@ -58,12 +60,12 @@ fun StatsScreen(
         item {
             Column {
                 Text(
-                    text = "Reading Stats",
+                    text = "Statistik Baca",
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "Your 7-day reading rhythm",
+                    text = "Ritme membaca 7 hari terakhir",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -72,19 +74,19 @@ fun StatsScreen(
 
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatMetricCard("Total Time", "${totalMinutes}m", Modifier.weight(1f))
-                StatMetricCard("Books", "${books.size}", Modifier.weight(1f))
-                StatMetricCard("Finished", "$finishedCount", Modifier.weight(1f))
+                StatMetricCard("Total Waktu", "${totalMinutes}m", Modifier.weight(1f))
+                StatMetricCard("Koleksi", "${books.size}", Modifier.weight(1f))
+                StatMetricCard("Selesai", "$finishedCount", Modifier.weight(1f))
             }
         }
 
         item {
             ElevatedCard(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(28.dp),
                 colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
-                elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+                elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -94,12 +96,12 @@ fun StatsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Last 7 Days",
+                            text = "7 Hari Terakhir",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "$activeDays active days",
+                            text = "$activeDays hari aktif",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )

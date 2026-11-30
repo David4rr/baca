@@ -79,7 +79,10 @@ private fun BacaRootApp(activity: ComponentActivity) {
         if (uri != null) appState.importBackupFromUri(uri)
     }
 
-    BacaExpressiveTheme(useDynamicColor = appState.dynamicColorEnabled) {
+    BacaExpressiveTheme(
+        themeMode = appState.settings?.theme ?: "warm",
+        useDynamicColor = appState.dynamicColorEnabled,
+    ) {
         if (appState.initError != null) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
                 Text(appState.initError!!, color = MaterialTheme.colorScheme.onBackground)
@@ -95,7 +98,7 @@ private fun BacaRootApp(activity: ComponentActivity) {
 
         BackHandler {
             when (appState.route) {
-                is NativeRoute.EpubReader, is NativeRoute.PdfReader -> appState.backToShell()
+                is NativeRoute.EpubReader, is NativeRoute.PdfReader, is NativeRoute.BookDetail -> appState.backToShell()
                 NativeRoute.Shell -> {
                     if (appState.activeTab != MainTab.Shelf) {
                         appState.selectTab(MainTab.Shelf)

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ShelfTopHeader(
+    bookCount: Int,
     showSearch: Boolean,
     searchQuery: String,
     importingBook: Boolean,
@@ -42,18 +43,20 @@ fun ShelfTopHeader(
     onImportClick: () -> Unit,
 ) {
     Column(modifier = Modifier.animateContentSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("My Library", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
-                Text("Pick up where you left off", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Pustaka", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    text = if (bookCount == 0) "Mulai bangun koleksi bacamu" else "$bookCount buku siap dibaca",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalIconButton(onClick = onToggleSearch) {
-                    Icon(if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search, "Cari koleksi")
+                if (bookCount > 0) {
+                    FilledTonalIconButton(onClick = onToggleSearch) {
+                        Icon(if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search, "Cari koleksi")
+                    }
                 }
                 FilledIconButton(enabled = !importingBook, onClick = onImportClick) {
                     if (importingBook) LoadingIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))

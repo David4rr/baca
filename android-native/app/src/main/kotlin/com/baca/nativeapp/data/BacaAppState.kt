@@ -14,7 +14,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.baca_core.BacaCore
-import uniffi.baca_core.DownloadProgressListener
 import uniffi.baca_core.NativeBook
 import uniffi.baca_core.NativeBookmark
 import uniffi.baca_core.NativeDailyStat
@@ -25,6 +24,11 @@ import uniffi.baca_core.NativeSettings
 
 sealed interface NativeRoute {
     data object Shell : NativeRoute
+    data class BookDetail(
+        val searchBook: NativeSearchBook? = null,
+        val savedBook: NativeBook? = null,
+        val sharedKeyPrefix: String = "cover",
+    ) : NativeRoute
     data class EpubReader(val book: NativeBook, val epub: NativeEpubBook) : NativeRoute
     data class PdfReader(val book: NativeBook) : NativeRoute
 }
@@ -56,27 +60,8 @@ class BacaAppState(
 
     val isReady: Boolean get() = core != null && settings != null
 
-    val exploreRepository = ExploreRepository(
-        scope = scope,
-        gateway = object : ExploreGateway {
-            override suspend fun searchOnline(query: String, page: Int, forceRefresh: Boolean) =
-                runCoreIo { it.searchOnline(query, page.toUInt(), forceRefresh) }
-        },
-    )
-
-    val downloadManager = DownloadManager(
-        scope = scope,
-        gateway = object : DownloadGateway {
-            override suspend fun downloadBook(item: NativeSearchBook, format: String, onProgress: (Float) -> Unit) =
-                runCoreIo { c ->
-                    val direct = if (format == "pdf") item.pdfUrl else item.epubUrl
-                    c.downloadOnlineBook(
-                        item.identifier, item.title, item.creator, format, direct,
-                        object : DownloadProgressListener { override fun onProgress(progress: Float) = onProgress(progress) },
-                    )
-                }
-        },
-    )
+    val exploreRepository = ExploreRepository(scope = scope, gateway = createExploreGateway(::runCoreIo))
+    val downloadManager = DownloadManager(scope = scope, gateway = createDownloadGateway(::runCoreIo))
 
     fun initialize() {
         if (core != null || initError != null) return
@@ -88,8 +73,9 @@ class BacaAppState(
                 }
             }
             loaded.onSuccess { (head, tail) ->
-                core = head.first; books = head.second; settings = head.third
+                core = head.first; settings = head.third
                 stats = tail.first; totalMinutes = tail.second
+                syncBooks(head.second, fetchSuggestions = true)
                 if (prefs.shouldCheckUpdate()) scope.launch { delay(1500); checkForUpdate() }
             }.onFailure { initError = it.message ?: "Gagal membuka perpustakaan" }
         }
@@ -97,9 +83,20 @@ class BacaAppState(
 
     fun selectTab(tab: MainTab) { activeTab = tab; if (tab == MainTab.Explore) exploreRepository.ensureInitialLoaded() }
     fun backToShell() { route = NativeRoute.Shell }
+    fun openOnlineDetail(item: NativeSearchBook, sharedKeyPrefix: String = "detail") {
+        route = NativeRoute.BookDetail(searchBook = item, sharedKeyPrefix = sharedKeyPrefix)
+    }
+    fun openSavedDetail(book: NativeBook, sharedKeyPrefix: String = "grid") {
+        route = NativeRoute.BookDetail(savedBook = book, sharedKeyPrefix = sharedKeyPrefix)
+    }
     fun showToast(msg: String) { toastMsg = msg }
     fun clearToast() { toastMsg = null }
     fun setDynamicColor(enabled: Boolean) { dynamicColorEnabled = enabled; prefs.dynamicColorEnabled = enabled }
+
+    private fun syncBooks(nextBooks: List<NativeBook>, fetchSuggestions: Boolean = true) {
+        books = nextBooks
+        exploreRepository.syncLibraryBooks(nextBooks, fetchSuggestions = fetchSuggestions)
+    }
 
     private suspend fun <T> runCoreIo(block: (BacaCore) -> T): Result<T> {
         val c = core ?: return Result.failure(IllegalStateException("Core belum siap"))
@@ -117,7 +114,7 @@ class BacaAppState(
                 openingBookId = null; showToast(touchRes.exceptionOrNull()?.message ?: "Gagal membuka buku"); return@launch
             }
             val nowSec = System.currentTimeMillis() / 1000L
-            books = books.map { if (it.id == book.id) it.copy(lastReadAt = nowSec) else it }
+            syncBooks(books.map { if (it.id == book.id) it.copy(lastReadAt = nowSec) else it }, fetchSuggestions = true)
             if (book.format.equals("pdf", ignoreCase = true)) {
                 openingBookId = null; route = NativeRoute.PdfReader(book)
             } else {
@@ -130,10 +127,9 @@ class BacaAppState(
     }
 
     fun deleteBook(book: NativeBook) {
-        scope.launch {
-            runCoreIo { it.deleteBook(book.id, book.filePath) }
-                .onSuccess { books = books.filterNot { it.id == book.id }; showToast("Buku dihapus") }
-                .onFailure { showToast(it.message ?: "Gagal menghapus buku") }
+        launchIo("Gagal menghapus buku", { it.deleteBook(book.id, book.filePath) }) {
+            syncBooks(books.filterNot { b -> b.id == book.id }, fetchSuggestions = true)
+            showToast("Buku dihapus")
         }
     }
 
@@ -145,7 +141,7 @@ class BacaAppState(
             val res = LibraryTransfer.importBook(context, c, uri)
             importingBook = false
             res.onSuccess { saved ->
-                books = listOf(saved) + books.filterNot { it.id == saved.id }
+                syncBooks(listOf(saved) + books.filterNot { it.id == saved.id }, fetchSuggestions = true)
                 showToast("Buku \"${saved.title}\" ditambahkan")
             }.onFailure { showToast(it.message ?: "Gagal mengimpor buku") }
         }
@@ -153,19 +149,17 @@ class BacaAppState(
 
     fun downloadExploreBook(item: NativeSearchBook, format: String) {
         downloadManager.enqueue(
-            item = item,
-            format = format,
-            onComplete = { saved -> books = listOf(saved) + books.filterNot { it.id == saved.id }; showToast("\"${saved.title}\" siap dibaca") },
+            item = item, format = format,
+            onComplete = { saved ->
+                syncBooks(listOf(saved) + books.filterNot { it.id == saved.id }, fetchSuggestions = true)
+                showToast("\"${saved.title}\" siap dibaca")
+            },
             onFailure = ::showToast,
         )
     }
 
     private fun <T> launchIo(fallbackError: String, block: (BacaCore) -> T, onSuccess: (T) -> Unit = {}) {
-        scope.launch {
-            runCoreIo(block)
-                .onSuccess(onSuccess)
-                .onFailure { showToast(it.message ?: fallbackError) }
-        }
+        scope.launch { runCoreIo(block).onSuccess(onSuccess).onFailure { showToast(it.message ?: fallbackError) } }
     }
 
     fun updateSettings(updated: NativeSettings, notify: Boolean = false) {
@@ -196,16 +190,15 @@ class BacaAppState(
         }
     }
 
-    fun deleteBookmark(bookId: String, bookmarkId: String) {
+    fun deleteBookmark(bookId: String, bookmarkId: String) =
         launchIo("Gagal menghapus markah", { it.deleteBookmark(bookmarkId); it.getBookmarks(bookId) }) { bookmarks = it }
-    }
 
     fun endReadingSession(bookId: String, seconds: Int) {
         launchIo("Gagal mencatat sesi baca", {
             it.recordReadingSession(bookId, seconds.toUInt())
             Triple(it.get7DayStats(), it.getTotalReadingMinutes().toInt(), it.getAllBooks())
         }) { (nextStats, nextMinutes, nextBooks) ->
-            stats = nextStats; totalMinutes = nextMinutes; books = nextBooks
+            stats = nextStats; totalMinutes = nextMinutes; syncBooks(nextBooks, fetchSuggestions = false)
         }
     }
 
@@ -230,8 +223,9 @@ class BacaAppState(
         scope.launch {
             LibraryTransfer.importBackup(context, c, uri)
                 .onSuccess { restored ->
-                    books = restored.books; settings = restored.settings
+                    settings = restored.settings
                     stats = restored.stats; totalMinutes = restored.totalMinutes
+                    syncBooks(restored.books, fetchSuggestions = true)
                     showToast("${restored.restoredCount} buku dipulihkan dari backup")
                 }
                 .onFailure { showToast(it.message ?: "Gagal memulihkan backup") }

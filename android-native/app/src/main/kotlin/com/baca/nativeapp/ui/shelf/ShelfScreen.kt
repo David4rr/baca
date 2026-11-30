@@ -34,7 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.baca.nativeapp.data.DownloadManager
+import com.baca.nativeapp.data.ExploreRepository
+import com.baca.nativeapp.data.selectHeroReadingBook
 import uniffi.baca_core.NativeBook
+import uniffi.baca_core.NativeSearchBook
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -42,100 +46,120 @@ fun ShelfScreen(
     books: List<NativeBook>,
     openingBookId: String?,
     importingBook: Boolean,
+    exploreRepo: ExploreRepository,
+    downloadManager: DownloadManager,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     onImportClick: () -> Unit,
     onOpenBook: (NativeBook) -> Unit,
+    onOpenBookDetail: (NativeBook) -> Unit,
+    onOpenSuggestionDetail: (NativeSearchBook) -> Unit,
     onDeleteBook: (NativeBook) -> Unit,
+    onExploreClick: () -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<NativeBook?>(null) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showAll by rememberSaveable { mutableStateOf(false) }
 
-    val heroBook = remember(books) {
-        books.filter { it.lastReadAt > 0L }.maxByOrNull { it.lastReadAt } ?: books.firstOrNull()
-    }
-    val filteredBooks = remember(books, searchQuery, showAll) {
-        val base = if (searchQuery.isBlank()) books else books.filter {
-            it.title.contains(searchQuery, ignoreCase = true) || it.author.contains(searchQuery, ignoreCase = true)
+    val heroBook = remember(books) { selectHeroReadingBook(books) }
+    val filteredBooks = remember(books, heroBook, searchQuery, showAll) {
+        val base = if (searchQuery.isBlank()) {
+            books.filter { it.id != heroBook?.id }
+        } else {
+            books.filter { it.title.contains(searchQuery, ignoreCase = true) || it.author.contains(searchQuery, ignoreCase = true) }
         }
         if (showAll || searchQuery.isNotBlank()) base else base.take(9)
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (books.isEmpty()) {
-            EmptyShelfState(importing = importingBook, onImportClick = onImportClick)
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize().statusBarsPadding(),
-            ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                ShelfTopHeader(
+                    bookCount = books.size,
+                    showSearch = showSearch,
+                    searchQuery = searchQuery,
+                    importingBook = importingBook,
+                    onToggleSearch = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
+                    onSearchQueryChange = { searchQuery = it },
+                    onImportClick = onImportClick,
+                )
+            }
+
+            if (books.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { EmptyShelfState(importing = importingBook, onImportClick = onImportClick) }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    ShelfTopHeader(
-                        showSearch = showSearch,
-                        searchQuery = searchQuery,
-                        importingBook = importingBook,
-                        onToggleSearch = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
-                        onSearchQueryChange = { searchQuery = it },
-                        onImportClick = onImportClick,
+                    SmartSuggestionsSection(
+                        recommendation = exploreRepo.recommendationContext, suggestions = exploreRepo.dashboardSuggestions,
+                        isLoading = exploreRepo.recommendationsLoading, errorMsg = exploreRepo.recommendationsError,
+                        downloadManager = downloadManager, sharedTransitionScope = sharedTransitionScope, animatedVisibilityScope = animatedVisibilityScope,
+                        onSelectSuggestion = onOpenSuggestionDetail, onRetry = exploreRepo::retryRecommendations, onSeeAllExplore = onExploreClick,
                     )
                 }
-
+            } else {
                 if (heroBook != null && searchQuery.isBlank()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         HeroBookCard(
-                            book = heroBook,
-                            sharedTransitionScope = sharedTransitionScope,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            onClick = { onOpenBook(heroBook) },
-                            onDeleteClick = { pendingDelete = heroBook },
+                            book = heroBook, sharedTransitionScope = sharedTransitionScope, animatedVisibilityScope = animatedVisibilityScope,
+                            onClick = { onOpenBook(heroBook) }, onOpenDetail = { onOpenBookDetail(heroBook) }, onDeleteClick = { pendingDelete = heroBook },
                         )
                     }
                 }
 
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (searchQuery.isBlank()) "Recent" else "Search Results",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
+                if (searchQuery.isBlank()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        SmartSuggestionsSection(
+                            recommendation = exploreRepo.recommendationContext, suggestions = exploreRepo.dashboardSuggestions,
+                            isLoading = exploreRepo.recommendationsLoading, errorMsg = exploreRepo.recommendationsError,
+                            downloadManager = downloadManager, sharedTransitionScope = sharedTransitionScope, animatedVisibilityScope = animatedVisibilityScope,
+                            onSelectSuggestion = onOpenSuggestionDetail, onRetry = exploreRepo::retryRecommendations, onSeeAllExplore = onExploreClick,
                         )
-                        if (books.size > 9 && searchQuery.isBlank()) {
+                    }
+                }
+
+                if (filteredBooks.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = if (showAll) "Show less" else "View all",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showAll = !showAll }.padding(horizontal = 8.dp, vertical = 4.dp),
+                                text = when {
+                                    searchQuery.isNotBlank() -> "Hasil Pencarian"
+                                    heroBook == null -> "Siap Dibaca"
+                                    else -> "Koleksi Lainnya"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
+                            if (books.size > 9 && searchQuery.isBlank()) {
+                                Text(
+                                    text = if (showAll) "Lebih sedikit" else "Lihat semua",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showAll = !showAll }.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
-                }
 
-                items(filteredBooks, key = { it.id }) { book ->
-                    BookGridCard(
-                        book = book,
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        onClick = { onOpenBook(book) },
-                        onDeleteClick = { pendingDelete = book },
-                    )
+                    items(filteredBooks, key = { it.id }) { book ->
+                        BookGridCard(
+                            book = book, sharedTransitionScope = sharedTransitionScope, animatedVisibilityScope = animatedVisibilityScope,
+                            onClick = { onOpenBook(book) }, onOpenDetail = { onOpenBookDetail(book) }, onDeleteClick = { pendingDelete = book },
+                        )
+                    }
                 }
             }
         }
 
         if (openingBookId != null) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f)),
-                contentAlignment = Alignment.Center,
-            ) { ContainedLoadingIndicator() }
+            Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+                ContainedLoadingIndicator()
+            }
         }
     }
 

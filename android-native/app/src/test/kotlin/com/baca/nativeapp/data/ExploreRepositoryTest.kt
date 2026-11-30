@@ -10,10 +10,30 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.baca_core.NativeBook
 import uniffi.baca_core.NativeSearchBook
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ExploreRepositoryTest {
+
+    private fun localBook(
+        id: String,
+        title: String,
+        author: String,
+        lastReadAt: Long = 100L,
+    ): NativeBook = NativeBook(
+        id = id,
+        title = title,
+        author = author,
+        filePath = "/books/$id.epub",
+        format = "epub",
+        coverImage = null,
+        totalChapters = 10u,
+        currentChapter = 2u,
+        progressPercent = 0.25f,
+        lastReadAt = lastReadAt,
+        createdAt = 50L,
+    )
 
     private fun fakeBook(id: String, title: String = "Book $id"): NativeSearchBook =
         NativeSearchBook(
@@ -29,7 +49,7 @@ class ExploreRepositoryTest {
         )
 
     @Test
-    fun `category switch hits cache without duplicate network call`() = runTest {
+    fun `explore starts with no active chip and toggles category cleanly with cache`() = runTest {
         var calls = 0
         val repo = ExploreRepository(
             scope = this,
@@ -42,21 +62,27 @@ class ExploreRepositoryTest {
             },
         )
 
-        repo.ensureInitialLoaded()
+        assertNull(repo.activeCategory)
+        repo.syncLibraryBooks(listOf(localBook("1", "The Republic", "Plato")), fetchSuggestions = true)
         advanceUntilIdle()
         assertEquals(1, calls)
-        assertEquals("Classic_1", repo.results.first().identifier)
+        assertNull(repo.activeCategory)
+        assertTrue(repo.isRecommendationMode)
+        assertEquals("Plato_1", repo.results.first().identifier)
+        assertEquals("Plato_1", repo.dashboardSuggestions.first().identifier)
 
         repo.selectCategory("Philosophy")
         advanceUntilIdle()
         assertEquals(2, calls)
+        assertEquals("Philosophy", repo.activeCategory)
         assertEquals("Philosophy_1", repo.results.first().identifier)
 
-        // Switching back to Classic serves from TTL cache with zero extra calls
-        repo.selectCategory("Classic")
+        // Tapping active chip again toggles filter OFF and restores personalized recommendation from cache
+        repo.selectCategory("Philosophy")
         advanceUntilIdle()
         assertEquals(2, calls)
-        assertEquals("Classic_1", repo.results.first().identifier)
+        assertNull(repo.activeCategory)
+        assertEquals("Plato_1", repo.results.first().identifier)
     }
 
     @Test
@@ -145,5 +171,41 @@ class ExploreRepositoryTest {
         advanceUntilIdle()
         assertEquals("Server 503", loadMoreErr)
         assertFalse(repo.isLoadingMore)
+    }
+
+    @Test
+    fun `deduplicates overlapping page items and recovers recommendations from offline failure`() = runTest {
+        var offline = true
+        val repo = ExploreRepository(
+            scope = this,
+            debounceMs = 0L,
+            gateway = object : ExploreGateway {
+                override suspend fun searchOnline(query: String, page: Int, forceRefresh: Boolean): Result<List<NativeSearchBook>> {
+                    if (offline) return Result.failure(RuntimeException("Network down"))
+                    return when (page) {
+                        1 -> Result.success((1..10).map { fakeBook("item_$it", "Book $it") })
+                        else -> Result.success(listOf(fakeBook("item_10", "Book 10"), fakeBook("item_11", "Book 11")))
+                    }
+                }
+            },
+        )
+
+        repo.syncLibraryBooks(listOf(localBook("lib1", "Book 1", "Author 1")), fetchSuggestions = true)
+        advanceUntilIdle()
+        assertEquals("Network down", repo.recommendationsError)
+        assertTrue(repo.dashboardSuggestions.isEmpty())
+
+        offline = false
+        repo.retryRecommendations()
+        advanceUntilIdle()
+        assertNull(repo.recommendationsError)
+        // Book 1 is already owned -> excluded from dashboardSuggestions (9 left)
+        assertEquals(9, repo.dashboardSuggestions.size)
+
+        // Page 2 returns duplicate item_10 + fresh item_11 -> total 11 unique items in results
+        repo.loadNextPage()
+        advanceUntilIdle()
+        assertEquals(11, repo.results.size)
+        assertEquals(11, repo.results.map { it.identifier }.toSet().size)
     }
 }

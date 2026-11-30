@@ -4,7 +4,7 @@ use std::time::Instant;
 #[tokio::test]
 async fn test_online_search_finds_books_and_caches_subsequent_calls() {
     let result = search_archive("sherlock", 1).await;
-    assert!(result.is_ok(), "Online book search must succeed");
+    assert!(result.is_ok(), "Online book search must succeed: {:?}", result.err());
     let books = result.unwrap();
     assert!(!books.is_empty(), "Should find at least one book for 'sherlock'");
     let first = &books[0];
@@ -27,5 +27,5 @@ async fn test_online_search_finds_books_and_caches_subsequent_calls() {
 #[tokio::test]
 async fn test_search_sanitizes_quotes_and_parens() {
     let result = search_archive("(\"alice\")", 1).await;
-    assert!(result.is_ok(), "Lucene special chars must not crash search");
+    assert!(result.is_ok(), "Lucene special chars must not crash search: {:?}", result.err());
 }

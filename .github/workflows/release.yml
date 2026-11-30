@@ -86,7 +86,7 @@ jobs:
           DISPATCH_TAG: ${{ github.event.inputs.tag }}
         run: |
           cargo test --workspace --lib
-          cargo test --workspace --test db_tests --test epub_tests --test sanitizer_tests --test updater_tests
+          cargo test --workspace --test db_tests --test epub_tests --test extreme_paths_tests --test sanitizer_tests --test updater_tests
           cargo clippy --workspace --all-targets -- -D warnings
           cd android-native
           gradle --no-daemon testDebugUnitTest assembleDebug
@@ -141,9 +141,10 @@ jobs:
             ## Baca ${{ steps.get_tag.outputs.TAG_NAME }}
 
             ### What's New
-            - **Material 3 Expressive & 120Hz Native Overhaul:** Upgraded UI shell (`MaterialExpressiveTheme`, `MotionScheme.expressive()`, Warm Editorial palette + Android 12+ Dynamic Color toggle, `HorizontalFloatingToolbar`, `ContainedLoadingIndicator`, modular `< 200 LOC` Compose screens) while preserving the 4 dedicated reader palettes.
-            - **Fixed Book Downloads (`v3.5.0`/`v3.5.1`) & Smart Fetch:** Added `SharedHttp` pooled client runtime, Gutenberg `503` health gate, Archive.org `-access-restricted-item:true` / `private` / `_lcp.epub` filtering, per-segment URL encoding, `ExploreRepository` TTL cache + debounce + generation race-guard + background prefetch, and `DownloadProgressListener` streaming progress.
-            - **Zero-Fallback & Fail-Fast Hardening:** Explicit PDF page error states (`PdfPageRenderer`), strict SAF URI EPUB/PDF validation (`UriFileBridge`), DB/AI/pagination error surfacing (`BacaAppState`, `ExploreRepository`), canonical `books_dir` delete safety, and legacy Dioxus removal.
+            - **Reliable Downloads & Faster Search (`gzip`/`deflate` + HTTP `Range` Resume):** Eliminated mid-stream `error decoding response body` failures with `read_timeout(30s)`, automatic HTTP `206 Partial Content` / `If-Range` resume, `gzip`/`deflate` response support, URL backslash smuggling guards, and fast Gutenberg `503` skip so Explore doesn't stall.
+            - **True App-Wide Material 3 Expressive Themes:** `Warm`, `Light`, `Slate`, and true-black `OLED` (`#000000`) palettes now theme the entire app shell and system bars instantaneously (`dynamicColorEnabled` defaults off, toggleable in Settings), paired with an expanding active pill dock (`HorizontalFloatingToolbar`).
+            - **Dedicated 1-Page `BookDetailScreen` & Smart Recommendations:** Replaced modal bottom sheets with a full-screen editorial book detail route; added Smart Online Suggestions directly on the Library dashboard; removed default active category chips in Explore so personalized recommendations appear first.
+            - **Unread State Clarity & 120Hz Smooth Explore Scroll:** Newly downloaded/imported books no longer show `0%` reading progress or hijack the Hero card before being opened; downsampled Coil cover caching, flattened cards, and `O(1)` lookup eliminate Explore scroll jank.
           files: |
             release-assets/*
           draft: false

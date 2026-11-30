@@ -7,7 +7,7 @@ class BacaPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     var dynamicColorEnabled: Boolean
-        get() = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
+        get() = prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
         set(value) {
             prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
         }

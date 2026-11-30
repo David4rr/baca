@@ -1,6 +1,6 @@
 [package]
 name = "baca-core"
-version = "3.5.2"
+version = "3.5.3"
 edition = "2021"
 description = "Pure Rust core engine & SQLite persistence for Baca (EPUB & PDF) with UniFFI bindings"
 
@@ -23,7 +23,7 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate", "json", "stream"] }
 urlencoding = "2.1"
 ammonia = "4.1"
 sha2 = "0.10"

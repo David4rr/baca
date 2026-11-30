@@ -64,8 +64,8 @@ fun SettingsScreen(
     ) {
         item {
             Column {
-                Text("Settings", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
-                Text("Theme, Gemini AI, backup & updates", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Setelan", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text("Tema aplikasi & pembaca, Gemini AI, cadangan & pembaruan", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         item {

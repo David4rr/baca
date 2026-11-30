@@ -1,5 +1,5 @@
 use super::models::{detect_formats, extract_string, ArchiveBook};
-use crate::engine::http::build_api_client;
+use crate::engine::http::{build_api_client, format_reqwest_error};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -105,28 +105,37 @@ pub async fn search_archive_with_client(
         }
     }
 
-    let guten_query = if clean_query.is_empty() { "classics" } else { clean_query };
-    let (guten_ok, guten_res, archive_res) = tokio::join!(
+    let (guten_ok, archive_res) = tokio::join!(
         is_gutenberg_healthy(client, force_refresh),
-        fetch_gutendex(client, guten_query, page),
-        fetch_archive_org(client, clean_query, page, 20),
+        fetch_archive_org_with_retry(client, clean_query, page, 20),
     );
 
     let mut books = Vec::new();
     let mut any_success = false;
-    if guten_ok {
-        if let Ok(list) = guten_res {
+    let mut errors = Vec::new();
+    match archive_res {
+        Ok(list) => {
             any_success = true;
             books.extend(list);
         }
+        Err(e) => errors.push(format!("Archive: {e}")),
     }
-    if let Ok(list) = archive_res {
-        any_success = true;
-        books.extend(list);
+    if guten_ok {
+        let guten_query = if clean_query.is_empty() { "classics" } else { clean_query };
+        match fetch_gutendex(client, guten_query, page).await {
+            Ok(list) => {
+                any_success = true;
+                books.extend(list);
+            }
+            Err(e) => errors.push(format!("Gutendex: {e}")),
+        }
     }
 
     if !any_success {
-        return Err("Gagal terhubung ke layanan buku online. Periksa koneksi internet Anda.".to_string());
+        return Err(format!(
+            "Gagal terhubung ke layanan buku online ({})",
+            errors.join("; ")
+        ));
     }
 
     let deduped = deduplicate_books(books);
@@ -164,7 +173,7 @@ async fn is_gutenberg_healthy(client: &reqwest::Client, force_refresh: bool) -> 
     }
     let ok = match client
         .head("https://www.gutenberg.org/robots.txt")
-        .timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(3))
         .send()
         .await
     {
@@ -187,11 +196,16 @@ async fn fetch_gutendex(
         urlencoding::encode(query),
         page
     );
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format_reqwest_error(&e))?;
     if !resp.status().is_success() {
         return Err(format!("Gutendex HTTP {}", resp.status()));
     }
-    let parsed: GutendexResponse = resp.json().await.map_err(|e| e.to_string())?;
+    let parsed: GutendexResponse = resp.json().await.map_err(|e| format_reqwest_error(&e))?;
     let mut out = Vec::with_capacity(parsed.results.len());
     for b in parsed.results {
         let epub_url = b.formats.get("application/epub+zip").cloned();
@@ -229,6 +243,23 @@ async fn fetch_gutendex(
     Ok(out)
 }
 
+async fn fetch_archive_org_with_retry(
+    client: &reqwest::Client,
+    clean_query: &str,
+    page: u32,
+    rows: u32,
+) -> Result<Vec<ArchiveBook>, String> {
+    match fetch_archive_org(client, clean_query, page, rows).await {
+        Ok(list) => Ok(list),
+        Err(first_err) => {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            fetch_archive_org(client, clean_query, page, rows)
+                .await
+                .map_err(|e| format!("{first_err}; retry: {e}"))
+        }
+    }
+}
+
 async fn fetch_archive_org(
     client: &reqwest::Client,
     clean_query: &str,
@@ -248,11 +279,18 @@ async fn fetch_archive_org(
         rows,
         page
     );
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format_reqwest_error(&e))?;
     if !resp.status().is_success() {
         return Err(format!("Archive HTTP {}", resp.status()));
     }
-    let parsed: ArchiveSearchResponse = resp.json().await.map_err(|e| e.to_string())?;
+    let parsed: ArchiveSearchResponse = resp
+        .json()
+        .await
+        .map_err(|e| format_reqwest_error(&e))?;
     let mut out = Vec::with_capacity(parsed.response.docs.len());
     for raw in parsed.response.docs {
         let title = extract_string(raw.title).unwrap_or_else(|| raw.identifier.clone());
